@@ -1,0 +1,701 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<title>좌/우 타임라인 — 이미지 오버레이 (Fit/Anchor + VR)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  canvas{display:block}
+  #topbar{
+    position:fixed;left:10px;top:10px;z-index:40;display:flex;gap:10px;flex-wrap:wrap;align-items:center;
+    background:rgba(20,20,20,.72);color:#eee;border-radius:12px;padding:10px 12px;backdrop-filter:blur(6px)
+  }
+  #topbar label{font-size:13px;opacity:.95}
+  button,input[type="file"],select,input[type="number"],input[type="text"],input[type="range"]{
+    background:#2a2a2a;color:#fff;border:1px solid #444;border-radius:8px;padding:6px 10px;cursor:pointer
+  }
+  button:hover,input[type="file"]:hover,select:hover{background:#333}
+  input[type="number"]{width:90px}
+  input[type="text"]{width:150px}
+  #scrub{width:320px}
+  #lib{
+    position:fixed;right:16px;top:16px;z-index:35;display:flex;flex-direction:column;gap:8px;
+    background:#111;border:1px solid #444;border-radius:12px;padding:10px;width:360px;max-height:48vh;overflow:auto
+  }
+  #grid{display:grid;grid-template-columns:repeat(5, 1fr);gap:6px}
+  #grid .cell{position:relative;border:1px solid #333;border-radius:8px;padding:4px;background:#181818}
+  #grid img{width:100%;height:64px;object-fit:cover;border-radius:4px}
+  #grid .cap{font-size:11px;color:#bbb;margin-top:4px;word-break:break-all}
+  #grid .idx{position:absolute;left:4px;top:4px;background:#0008;color:#fff;font-size:10px;padding:1px 4px;border-radius:4px}
+  #grid .cell[draggable="true"]{cursor:grab}
+  #timelines{
+    position:fixed;left:10px;bottom:10px;z-index:30;display:flex;gap:12px;flex-wrap:wrap;align-items:flex-start;
+    background:rgba(20,20,20,.72);color:#eee;border-radius:12px;padding:10px 12px;backdrop-filter:blur(6px);
+    max-width: calc(100vw - 380px);
+  }
+  .tlCol{display:flex;flex-direction:column;gap:6px}
+  .tlTitle{font-weight:600;font-size:13px}
+  .list{max-height:170px;overflow:auto;min-width:320px;border:1px solid #444;border-radius:8px;padding:6px}
+  .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+  .ev{display:flex;gap:6px;align-items:center;justify-content:space-between;border:1px solid #444;border-radius:8px;padding:4px 6px}
+  .meta{font-size:12px;color:#ccc}
+  .thumb{width:26px;height:18px;object-fit:cover;border:1px solid #333;border-radius:2px;margin-right:6px}
+  .small{font-size:12px;opacity:.85}
+  .sep{height:6px}
+  .drop-hl{outline:2px dashed #44aaff; outline-offset:-2px}
+  #builder{
+    position:fixed;right:16px;bottom:10px;z-index:34;display:flex;flex-direction:column;gap:8px;
+    background:#111;border:1px solid #444;border-radius:12px;padding:10px;width:360px
+  }
+  #builder h3{margin:0 0 4px 0;font-size:14px;color:#ddd;display:flex;align-items:center;justify-content:space-between}
+  #bBody{display:grid;grid-template-columns:1fr;gap:8px}
+  .bRow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  #hint{position:fixed;right:16px;bottom:12px;color:#bbb;font-size:12px;opacity:.8;z-index:20}
+  .uiHidden{display:none !important}
+  #toast{
+    position:fixed;left:50%;top:20px;transform:translateX(-50%);
+    background:#222;color:#fff;border:1px solid #444;border-radius:10px;padding:8px 12px;z-index:50;display:none
+  }
+</style>
+</head>
+<body>
+  <div id="toast"></div>
+
+  <!-- Top controls -->
+  <div id="topbar" class="ui-block">
+    <label>비디오: <input id="fileVideo" type="file" accept="video/*"></label>
+    <button id="play">재생/일시정지</button>
+    <button id="btnUIToggle">UI 토글</button>
+    <span id="ctime">0.00s</span>
+    <input id="scrub" type="range" min="0" max="60" step="0.01" value="0">
+    <span id="dur">/ 60.00s</span>
+    <label>배속:
+      <select id="rate"><option>0.5</option><option selected>1.0</option><option>1.5</option><option>2.0</option></select>
+    </label>
+    <span id="vrSlot"></span>
+  </div>
+
+  <!-- Image library -->
+  <div id="lib" class="ui-block">
+    <h3>이미지 라이브러리 (최대 20장)</h3>
+    <div class="row">
+      <label>이미지 업로드: <input id="fileImgs" type="file" accept="image/*" multiple></label>
+      <span class="small">* 썸네일을 타임라인으로 드래그하여 즉시 이벤트 생성</span>
+    </div>
+    <div id="grid"></div>
+  </div>
+
+  <!-- Timelines -->
+  <div id="timelines" class="ui-block">
+    <div class="tlCol">
+      <div class="tlTitle">LEFT 타임라인 (드래그 앤 드롭 지원)</div>
+      <canvas id="tlLeft" width="640" height="90"></canvas>
+      <div class="row small">클릭하면 시점 이동 · 드래그하면 바로 이벤트 생성</div>
+      <div class="sep"></div>
+      <div><b>Left 이벤트</b></div>
+      <div id="listL" class="list"></div>
+    </div>
+    <div class="tlCol">
+      <div class="tlTitle">RIGHT 타임라인 (드래그 앤 드롭 지원)</div>
+      <canvas id="tlRight" width="640" height="90"></canvas>
+      <div class="row small">클릭하면 시점 이동 · 드래그하면 바로 이벤트 생성</div>
+      <div class="sep"></div>
+      <div><b>Right 이벤트</b></div>
+      <div id="listR" class="list"></div>
+    </div>
+  </div>
+
+  <!-- Builder -->
+  <div id="builder" class="ui-block">
+    <h3>
+      이미지 이벤트 설정
+      <button id="toggleBuilder">접기</button>
+    </h3>
+    <div id="bBody">
+      <div class="bRow">
+        <label>쪽:
+          <select id="bSide"><option value="left">Left</option><option value="right">Right</option></select>
+        </label>
+        <label>이미지:
+          <select id="bImg"></select>
+        </label>
+        <input id="bName" type="text" placeholder="이벤트 이름(선택)">
+      </div>
+
+      <div class="bRow">
+        <label>Fit:
+          <select id="bFit">
+            <option value="cover" selected>Cover(전체 채움)</option>
+            <option value="contain">Contain(모두 보이게)</option>
+            <option value="scale">Scale % (수동)</option>
+            <option value="stretch">Stretch(늘려맞춤)</option>
+          </select>
+        </label>
+        <label>Scale(%) <input id="bScale" type="range" min="10" max="300" step="1" value="100"></label>
+      </div>
+
+      <div class="bRow">
+        <label>Anchor:
+          <select id="bAnchor">
+            <option value="center" selected>Center</option>
+            <option value="top">Top</option><option value="bottom">Bottom</option>
+            <option value="left">Left</option><option value="right">Right</option>
+            <option value="tl">Top-Left</option><option value="tr">Top-Right</option>
+            <option value="bl">Bottom-Left</option><option value="br">Bottom-Right</option>
+          </select>
+        </label>
+        <label>X(%) <input id="bX" type="range" min="-100" max="100" step="1" value="0"></label>
+        <label>Y(%) <input id="bY" type="range" min="-100" max="100" step="1" value="0"></label>
+      </div>
+
+      <div class="bRow">
+        <label>시작(s) <input id="bStart" type="number" min="0" step="0.01" value="0"></label>
+        <label>길이(s) <input id="bDur" type="number" min="0.05" step="0.01" value="2"></label>
+        <label>fadeIn(s) <input id="bIn" type="number" min="0" step="0.01" value="0.25"></label>
+        <label>fadeOut(s) <input id="bOut" type="number" min="0" step="0.01" value="0.25"></label>
+      </div>
+
+      <div class="bRow">
+        <label><input id="replaceOverlap" type="checkbox" checked> 겹치면 기존 이벤트 대체</label>
+      </div>
+
+      <div class="bRow">
+        <button id="addEv">이 이벤트 추가</button>
+      </div>
+      <div class="small">* 드래그-앤-드롭 시에도 Fit/Anchor/Scale/길이/페이드/위치가 그대로 적용됩니다.</div>
+    </div>
+  </div>
+
+  <div id="hint" class="ui-block">F1 또는 ‘UI 토글’ 버튼: UI 숨김/표시 · VR: A=재생/정지, B=VR 메뉴 토글, 트리거=클릭, 스틱 좌/우=스크럽</div>
+
+  <script type="module">
+    import * as THREE from "https://unpkg.com/three@0.160.0/build/three.module.js";
+    import { VRButton } from "https://unpkg.com/three@0.160.0/examples/jsm/webxr/VRButton.js";
+    import { XRControllerModelFactory } from "https://unpkg.com/three@0.160.0/examples/jsm/webxr/XRControllerModelFactory.js";
+
+    /* ===== helpers/ui ===== */
+    const $ = id=>document.getElementById(id);
+    function toast(msg){ const t=$('toast'); t.textContent=msg; t.style.display='block'; clearTimeout(toast._tm); toast._tm=setTimeout(()=>t.style.display='none', 2200); }
+
+    const uiBlocks = document.querySelectorAll('.ui-block');
+    let uiHidden=false;
+    function toggleUI(){ uiHidden=!uiHidden; uiBlocks.forEach(el=>el.classList.toggle('uiHidden', uiHidden)); }
+    window.addEventListener('keydown', (e)=>{ if(e.key==='F1'){ e.preventDefault(); toggleUI(); }});
+    $('btnUIToggle').onclick=toggleUI;
+
+    /* ===== renderer/scene/camera ===== */
+    const renderer = new THREE.WebGLRenderer({antialias:true, alpha:false});
+    renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+    document.body.appendChild(renderer.domElement);
+    renderer.xr.enabled = true;
+    const scene = new THREE.Scene();
+
+    let orthoCam;
+    function resizeRenderer(){
+      const w=innerWidth, h=innerHeight;
+      orthoCam = new THREE.OrthographicCamera(-w/2, w/2, h/2, -h/2, -1000, 1000);
+      orthoCam.position.set(0,0,10); orthoCam.lookAt(0,0,0);
+      renderer.setSize(w,h);
+    }
+    resizeRenderer();
+
+    // VR button
+    const vrBtn = VRButton.createButton(renderer);
+    $('vrSlot').appendChild(vrBtn);
+
+    let isInVR=false, lastFrameTime=performance.now();
+
+    /* ===== video/tex ===== */
+    const video = document.createElement('video');
+    video.setAttribute('playsinline',''); video.setAttribute('webkit-playsinline','');
+    video.playsInline = true; video.loop = false; video.muted = true; video.crossOrigin='anonymous';
+    const videoTex = new THREE.VideoTexture(video);
+    videoTex.colorSpace = THREE.SRGBColorSpace;
+
+    const ph = document.createElement('canvas'); ph.width=1920; ph.height=1080;
+    const pcx=ph.getContext('2d'); const gg=pcx.createLinearGradient(0,0,1920,1080);
+    gg.addColorStop(0,"#2f2f2f"); gg.addColorStop(1,"#5a5a5a");
+    pcx.fillStyle=gg; pcx.fillRect(0,0,1920,1080);
+    pcx.fillStyle="#bbb"; pcx.font="64px system-ui"; pcx.textAlign="center"; pcx.textBaseline="middle";
+    pcx.fillText("Placeholder — Upload a video",960,540);
+    const placeholderTex = new THREE.CanvasTexture(ph); placeholderTex.colorSpace = THREE.SRGBColorSpace;
+
+    let sourceTex = placeholderTex;
+    let baseW = 1920, baseH = 1080;
+
+    /* ===== flat panels & overlay ===== */
+    let quadW=0, quadH=0, leftCenterX=0, rightCenterX=0;
+    const matVideoLeft  = new THREE.MeshBasicMaterial({map: placeholderTex});
+    const matVideoRight = new THREE.MeshBasicMaterial({map: placeholderTex});
+    let meshLeft, meshRight;
+
+    const gPlane = new THREE.PlaneGeometry(1,1);
+    const imgMatL = new THREE.MeshBasicMaterial({transparent:true, opacity:0, depthTest:false, depthWrite:false});
+    const imgMatR = new THREE.MeshBasicMaterial({transparent:true, opacity:0, depthTest:false, depthWrite:false});
+    const imgMeshLeft  = new THREE.Mesh(gPlane, imgMatL);
+    const imgMeshRight = new THREE.Mesh(gPlane, imgMatR);
+    scene.add(imgMeshLeft, imgMeshRight);
+
+    function rebuildPanels(){
+      if(meshLeft) { scene.remove(meshLeft); meshLeft.geometry.dispose(); }
+      if(meshRight){ scene.remove(meshRight); meshRight.geometry.dispose(); }
+
+      const w=innerWidth, h=innerHeight;
+      const vidW = (sourceTex===videoTex ? (video.videoWidth||baseW) : baseW);
+      const vidH = (sourceTex===videoTex ? (video.videoHeight||baseH): baseH);
+      const aspect = vidW/Math.max(1,vidH);
+      const panelH=h; quadW=panelH*aspect; quadH=panelH;
+
+      function makeQuad(xCenter){
+        const x0=xCenter-quadW/2, x1=xCenter+quadW/2, y0=-quadH/2, y1=quadH/2;
+        const pos=new Float32Array([ x0,y0,0, x1,y0,0, x1,y1,0,  x0,y0,0, x1,y1,0, x0,y1,0 ]);
+        const uvs=new Float32Array([ 0,0, 1,0, 1,1,  0,0, 1,1, 0,1 ]);
+        const g=new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(pos,3));
+        g.setAttribute('uv', new THREE.BufferAttribute(uvs,2));
+        return g;
+      }
+      leftCenterX  = -w/4;
+      rightCenterX =  w/4;
+
+      meshLeft  = new THREE.Mesh(makeQuad(leftCenterX),  matVideoLeft);
+      meshRight = new THREE.Mesh(makeQuad(rightCenterX), matVideoRight);
+      scene.add(meshLeft, meshRight);
+
+      imgMeshLeft.position.set(leftCenterX, 0, 0.001);
+      imgMeshRight.position.set(rightCenterX, 0, 0.001);
+
+      orthoCam.left=-w/2; orthoCam.right=w/2; orthoCam.top=h/2; orthoCam.bottom=-h/2; orthoCam.updateProjectionMatrix();
+      renderer.setSize(w,h);
+    }
+    rebuildPanels();
+
+    /* ===== vr boards & overlay ===== */
+    const vrGroup = new THREE.Group(); scene.add(vrGroup);
+    let vrW=1.8, vrH=1.8, vrLeftX=-1.2, vrRightX=1.2;
+    const vrVideoMatL = new THREE.MeshBasicMaterial({map: placeholderTex});
+    const vrVideoMatR = new THREE.MeshBasicMaterial({map: placeholderTex});
+    const vrQuadL = new THREE.Mesh(new THREE.PlaneGeometry(1,1), vrVideoMatL);
+    const vrQuadR = new THREE.Mesh(new THREE.PlaneGeometry(1,1), vrVideoMatR);
+    const vrImgMatL = new THREE.MeshBasicMaterial({transparent:true, opacity:0, depthTest:false, depthWrite:false});
+    const vrImgMatR = new THREE.MeshBasicMaterial({transparent:true, opacity:0, depthTest:false, depthWrite:false});
+    const vrImgL = new THREE.Mesh(new THREE.PlaneGeometry(1,1), vrImgMatL);
+    const vrImgR = new THREE.Mesh(new THREE.PlaneGeometry(1,1), vrImgMatR);
+    vrGroup.add(vrQuadL, vrQuadR, vrImgL, vrImgR);
+    vrGroup.position.set(0,0,-2.2);
+
+    function updateVRQuads(){
+      const vidW = (sourceTex===videoTex ? (video.videoWidth||baseW) : baseW);
+      const vidH = (sourceTex===videoTex ? (video.videoHeight||baseH): baseH);
+      const aspect = vidW/Math.max(1,vidH);
+      vrH = 1.8; vrW = vrH * aspect;
+      const sep = Math.max(0.6, vrW*0.6);
+      vrLeftX  = -sep; vrRightX =  sep;
+
+      vrQuadL.scale.set(vrW, vrH, 1);
+      vrQuadR.scale.set(vrW, vrH, 1);
+      vrQuadL.position.set(vrLeftX, 0, 0);
+      vrQuadR.position.set(vrRightX, 0, 0);
+      vrImgL.position.set(vrLeftX, 0, 0.001);
+      vrImgR.position.set(vrRightX, 0, 0.001);
+    }
+
+    /* ===== image library ===== */
+    const MAX_IMGS=20; let imgStore=[];
+    const fileImgs=$('fileImgs'), grid=$('grid'), bImg=$('bImg');
+
+    function computeAvgColor(img){
+      const w=64, h=Math.max(1, Math.round(w*img.naturalHeight/img.naturalWidth));
+      const c=document.createElement('canvas'); c.width=w; c.height=h;
+      const ctx=c.getContext('2d', {willReadFrequently:true}); ctx.drawImage(img,0,0,w,h);
+      const d=ctx.getImageData(0,0,w,h).data;
+      let r=0,g=0,b=0, n=w*h; for(let i=0;i<d.length;i+=4){ r+=d[i]; g+=d[i+1]; b+=d[i+2]; }
+      r=Math.round(r/n); g=Math.round(g/n); b=Math.round(b/n);
+      return '#'+[r,g,b].map(x=>x.toString(16).padStart(2,'0')).join('');
+    }
+    function refreshLibUI(){
+      grid.innerHTML='';
+      imgStore.forEach((it,idx)=>{
+        const cell=document.createElement('div'); cell.className='cell'; cell.setAttribute('draggable','true');
+        const im=document.createElement('img'); im.src=it.src; im.alt=it.name;
+        const cap=document.createElement('div'); cap.className='cap'; cap.textContent = `${it.name}`;
+        const idv=document.createElement('div'); idv.className='idx'; idv.textContent = idx;
+        cell.appendChild(im); cell.appendChild(idv); cell.appendChild(cap);
+        cell.addEventListener('dragstart', ev=>{
+          ev.dataTransfer.setData('text/plain', String(idx));
+          ev.dataTransfer.effectAllowed = 'copy';
+        });
+        grid.appendChild(cell);
+      });
+      bImg.innerHTML='';
+      imgStore.forEach((it,idx)=>{
+        const opt=document.createElement('option'); opt.value=String(idx);
+        opt.textContent = `[${idx}] ${it.name} (${it.w}×${it.h})`;
+        bImg.appendChild(opt);
+      });
+    }
+
+    fileImgs.addEventListener('change', e=>{
+      const files=[...e.target.files||[]];
+      const canAdd = Math.max(0, MAX_IMGS - imgStore.length);
+      const pick = files.slice(0, canAdd);
+      pick.forEach(f=>{
+        const url=URL.createObjectURL(f);
+        const img=new Image(); img.crossOrigin='anonymous';
+        img.onload=()=>{
+          const tex = new THREE.Texture(img); tex.needsUpdate=true; tex.colorSpace=THREE.SRGBColorSpace;
+          const item = { id: crypto.randomUUID?.()||String(Date.now()+Math.random()),
+                         name: f.name, w:img.naturalWidth, h:img.naturalHeight,
+                         tex, src:url, avgHex: computeAvgColor(img) };
+          imgStore.push(item);
+          refreshLibUI();
+        };
+        img.src=url;
+      });
+      if(files.length>pick.length){ toast(`최대 ${MAX_IMGS}장까지만 추가됩니다.`); }
+      e.target.value='';
+    });
+
+    /* ===== events/timelines ===== */
+    // 이벤트: {id,name,side,imgIdx,start,dur,fin,fout,xPct,yPct,scalePct,fit,anchor}
+    let eventsL=[], eventsR=[], nextEvId=1;
+    const tlLeft=$('tlLeft'), tlRight=$('tlRight');
+    const tctxL=tlLeft.getContext('2d'), tctxR=tlRight.getContext('2d');
+
+    function duration(){ return (sourceTex===videoTex && isFinite(video.duration) && video.duration>0)? video.duration : 60.0; }
+    function drawTimelineOne(ctx, evs, curT){
+      const W=ctx.canvas.width, H=ctx.canvas.height;
+      ctx.clearRect(0,0,W,H);
+      ctx.fillStyle='#0d0d0d'; ctx.fillRect(0,0,W,H);
+      ctx.strokeStyle='#333'; ctx.strokeRect(0,0,W,H);
+      const dur=duration(); const y0=2, y1=H-2;
+      const xOf = t => Math.max(0, Math.min(W, t/dur*W));
+      evs.forEach(ev=>{
+        const x0=xOf(ev.start), x1=xOf(ev.start+ev.dur);
+        const col = imgStore[ev.imgIdx]?.avgHex || '#bfbfbf';
+        ctx.fillStyle = col + 'cc';
+        ctx.fillRect(x0,y0, Math.max(2,x1-x0), y1-y0);
+      });
+      const cx=xOf(curT); ctx.strokeStyle='#e5e5e5'; ctx.beginPath(); ctx.moveTo(cx,0); ctx.lineTo(cx,H); ctx.stroke();
+    }
+    function redrawTimelines(){
+      const t=(sourceTex===videoTex)?video.currentTime:0;
+      drawTimelineOne(tctxL, eventsL, t);
+      drawTimelineOne(tctxR, eventsR, t);
+    }
+    function handleTimelineClick(which, e){
+      const r=e.target.getBoundingClientRect(); const x=e.clientX-r.left;
+      const dur=duration(); const t = x / e.target.width * dur;
+      if(sourceTex===videoTex){ video.currentTime = Math.max(0, Math.min(dur, t)); }
+      $('bSide').value = which; $('bStart').value = ((sourceTex===videoTex)?video.currentTime:t).toFixed(2);
+    }
+    tlLeft.addEventListener('pointerdown', e=>handleTimelineClick('left',e));
+    tlRight.addEventListener('pointerdown', e=>handleTimelineClick('right',e));
+
+    function replaceOverlaps(arr, nv){
+      for(let i=arr.length-1;i>=0;i--){
+        const ev=arr[i]; const a0=ev.start, a1=ev.start+ev.dur, b0=nv.start, b1=nv.start+nv.dur;
+        if(!(a1<=b0 || a0>=b1)){ arr.splice(i,1); }
+      }
+    }
+
+    function enableDrop(canvas, which){
+      canvas.addEventListener('dragover', ev=>{ ev.preventDefault(); ev.dataTransfer.dropEffect='copy'; canvas.classList.add('drop-hl'); });
+      canvas.addEventListener('dragleave', ()=>{ canvas.classList.remove('drop-hl'); });
+      canvas.addEventListener('drop', ev=>{
+        ev.preventDefault(); canvas.classList.remove('drop-hl');
+        const idx = parseInt(ev.dataTransfer.getData('text/plain'),10);
+        if(!Number.isInteger(idx) || !imgStore[idx]) return;
+        const rect=canvas.getBoundingClientRect(); const x=ev.clientX-rect.left;
+        const t = (x / canvas.width) * duration();
+        const nv = collectEventFromBuilder(which, idx, t);
+        const arr = (which==='left'?eventsL:eventsR);
+        if($('replaceOverlap').checked) replaceOverlaps(arr, nv);
+        arr.push(nv);
+        $('bImg').value = String(idx);
+        renderLists(); redrawTimelines();
+      });
+    }
+    enableDrop(tlLeft,'left'); enableDrop(tlRight,'right');
+
+    const listL=$('listL'), listR=$('listR');
+    function renderLists(){
+      function mk(list, evs){
+        list.innerHTML='';
+        evs.sort((a,b)=>a.start-b.start || a.id-b.id);
+        evs.forEach(ev=>{
+          const row=document.createElement('div'); row.className='ev';
+          const meta=document.createElement('div'); meta.className='meta';
+          const img=imgStore[ev.imgIdx];
+          const end=(ev.start+ev.dur).toFixed(2);
+          meta.innerHTML = `<img class="thumb" src="${img?.src||''}"><b>${ev.name||'(이벤트)'}</b>
+            — ${ev.start.toFixed(2)}–${end}s · ${img?img.name:'(이미지 없음)'}
+            · fit ${ev.fit||'scale'} · anchor ${ev.anchor||'center'}
+            · pos ${ev.xPct}/${ev.yPct}% · scale ${ev.scalePct}% · fade ${ev.fin}/${ev.fout}`;
+          const btns=document.createElement('div');
+          const del=document.createElement('button'); del.textContent='삭제';
+          del.onclick=()=>{ const arr=(ev.side==='left'?eventsL:eventsR); const i=arr.findIndex(x=>x.id===ev.id); if(i>=0) arr.splice(i,1); renderLists(); redrawTimelines(); };
+          btns.appendChild(del);
+          row.appendChild(meta); row.appendChild(btns);
+          list.appendChild(row);
+        });
+      }
+      mk(listL, eventsL); mk(listR, eventsR);
+    }
+
+    /* ===== builder ===== */
+    const fileVideo=$('fileVideo'), playBtn=$('play'), ctime=$('ctime'), durTxt=$('dur'), scrub=$('scrub'), rate=$('rate');
+    const bSide=$('bSide'), bStart=$('bStart'), bDur=$('bDur'), bIn=$('bIn'), bOut=$('bOut'),
+          bX=$('bX'), bY=$('bY'), bScale=$('bScale'),
+          bFit=$('bFit'), bAnchor=$('bAnchor'),
+          bName=$('bName'), replaceCB=$('replaceOverlap');
+    const addEv=$('addEv'), toggleBuilder=$('toggleBuilder'), bBody=$('bBody');
+    let folded=false; toggleBuilder.onclick=()=>{ folded=!folded; bBody.style.display = folded? 'none' : 'grid'; toggleBuilder.textContent = folded? '펼치기' : '접기'; };
+
+    function refreshFitUI(){ const isScale = (bFit.value==='scale'); bScale.disabled = !isScale; }
+    bFit.addEventListener('change', refreshFitUI); refreshFitUI();
+
+    function collectEventFromBuilder(side, imgIdx, fallbackStart){
+      return {
+        id: nextEvId++,
+        name:(bName.value||'').trim(),
+        side: side,
+        imgIdx: imgIdx,
+        start: Math.max(0, isFinite(parseFloat(bStart.value))?parseFloat(bStart.value):fallbackStart||0),
+        dur:   Math.max(0.05, parseFloat(bDur.value)||2),
+        fin:   Math.max(0, parseFloat(bIn.value)||0.25),
+        fout:  Math.max(0, parseFloat(bOut.value)||0.25),
+        xPct:  parseFloat(bX.value)||0,
+        yPct:  parseFloat(bY.value)||0,
+        scalePct: parseFloat(bScale.value)||100,
+        fit: bFit.value,          // 'cover' | 'contain' | 'scale' | 'stretch'
+        anchor: bAnchor.value     // 'center'|'top'|'bottom'|'left'|'right'|'tl'|'tr'|'bl'|'br'
+      };
+    }
+
+    addEv.onclick=()=>{
+      const idx = parseInt($('bImg').value,10);
+      if(!Number.isInteger(idx) || !imgStore[idx]){ toast('이미지를 먼저 업로드하고 선택해주세요.'); return; }
+      const nv = collectEventFromBuilder(bSide.value, idx, 0);
+      const arr=(nv.side==='left'?eventsL:eventsR);
+      if(replaceCB.checked) replaceOverlaps(arr, nv);
+      arr.push(nv);
+      renderLists(); redrawTimelines();
+    };
+
+    /* ===== video load/play ===== */
+    function useTexForBoards(tex){
+      if(matVideoLeft.map!==tex){ matVideoLeft.map=tex; matVideoLeft.needsUpdate=true; }
+      if(matVideoRight.map!==tex){ matVideoRight.map=tex; matVideoRight.needsUpdate=true; }
+      if(vrVideoMatL.map!==tex){ vrVideoMatL.map=tex; vrVideoMatL.needsUpdate=true; }
+      if(vrVideoMatR.map!==tex){ vrVideoMatR.map=tex; vrVideoMatR.needsUpdate=true; }
+    }
+
+    fileVideo.addEventListener('change', e=>{
+      const f=e.target.files?.[0]; if(!f) return; const url=URL.createObjectURL(f);
+      video.src=url;
+      video.onloadedmetadata=()=>{
+        baseW=video.videoWidth||1920; baseH=video.videoHeight||1080;
+        sourceTex=videoTex; useTexForBoards(videoTex);
+        rebuildPanels(); updateVRQuads();
+        scrub.max = (+video.duration).toFixed(2);
+        durTxt.textContent = `/ ${(+video.duration).toFixed(2)}s`;
+        redrawTimelines();
+      };
+      video.onerror=()=>toast('비디오를 재생할 수 없습니다. 코덱/형식을 확인해주세요.');
+    });
+    async function tryPlay(){ if(!video.src) return; try{ const p=video.play(); if(p && p.catch) await p; }catch(e){ toast('재생 권한이 차단됨. 다시 눌러주세요.'); } }
+    $('play').onclick=()=>{ if(!video.src) return; if(video.paused) tryPlay(); else video.pause(); };
+    rate.onchange=()=>{ video.playbackRate=parseFloat(rate.value)||1; };
+    scrub.addEventListener('input', ()=>{ if(sourceTex===videoTex){ video.currentTime=parseFloat(scrub.value)||0; } });
+
+    /* ===== fit/anchor 계산 ===== */
+    function computeSize(pW, pH, imgW, imgH, fit, scalePct){
+      let w, h;
+      if(fit==='cover'){
+        const s = Math.max(pW/imgW, pH/imgH); w = imgW*s; h = imgH*s;
+      }else if(fit==='contain'){
+        const s = Math.min(pW/imgW, pH/imgH); w = imgW*s; h = imgH*s;
+      }else if(fit==='stretch'){
+        w = pW; h = pH;
+      }else{ // 'scale'
+        const s = (scalePct/100) * (pH/imgH); // 패널 높이 기준
+        w = imgW*s; h = imgH*s;
+      }
+      return {w,h};
+    }
+    function computeAnchorOffset(anchor, pW, pH, w, h){
+      // 결과는 패널 중심 기준(center=0,0)에서 이미지 중심까지의 오프셋
+      const dxEdge = (pW - w)/2, dyEdge = (pH - h)/2;
+      switch(anchor){
+        case 'tl': return {dx:-dxEdge, dy:+dyEdge};
+        case 'tr': return {dx:+dxEdge, dy:+dyEdge};
+        case 'bl': return {dx:-dxEdge, dy:-dyEdge};
+        case 'br': return {dx:+dxEdge, dy:-dyEdge};
+        case 'top': return {dx:0, dy:+dyEdge};
+        case 'bottom': return {dx:0, dy:-dyEdge};
+        case 'left': return {dx:-dxEdge, dy:0};
+        case 'right': return {dx:+dxEdge, dy:0};
+        default: return {dx:0, dy:0}; // center
+      }
+    }
+
+    /* ===== apply events (flat/vr 공통) ===== */
+    function envelope(ev, t){
+      const s=ev.start, e=ev.start+ev.dur;
+      if(t<=s || t>=e) return 0;
+      if(t < s+ev.fin)  return (ev.fin<=0)?1 : (t-s)/Math.max(ev.fin,1e-6);
+      if(t > e-ev.fout) return (ev.fout<=0)?1 : (e-t)/Math.max(ev.fout,1e-6);
+      return 1;
+    }
+    function pickActive(evs, t){
+      let best=null, bestW=0, bestId=-1;
+      for(const ev of evs){
+        const w=envelope(ev,t);
+        if(w>bestW || (w===bestW && w>0 && ev.id>bestId)){ best=ev; bestW=w; bestId=ev.id; }
+      }
+      return {ev:best, w:bestW};
+    }
+    function forceSetMap(mat, tex){
+      if(mat.map!==tex){ mat.map=tex; mat.needsUpdate=true; }
+      if(tex && tex.image) tex.needsUpdate=true;
+    }
+
+    function applyImage(side, mesh, mat, isVR){
+      const t=(sourceTex===videoTex)?video.currentTime:0;
+      const arr=(side==='left')?eventsL:eventsR;
+      const {ev,w}=pickActive(arr,t);
+      if(!ev){ mesh.visible=false; return; }
+      const img=imgStore[ev.imgIdx]; if(!img){ mesh.visible=false; return; }
+
+      forceSetMap(mat, img.tex);
+      mat.opacity = Math.max(0, Math.min(1, w));
+      mesh.visible=true;
+
+      const pW = isVR? vrW : quadW;
+      const pH = isVR? vrH : quadH;
+      const {w:iw, h:ih} = computeSize(pW, pH, img.w, img.h, ev.fit||'scale', ev.scalePct||100);
+      mesh.scale.set(iw, ih, 1);
+
+      const anchorOff = computeAnchorOffset(ev.anchor||'center', pW, pH, iw, ih);
+      const offX = (ev.xPct/100) * (pW/2);
+      const offY = (ev.yPct/100) * (pH/2);
+
+      const baseX = (side==='left')? (isVR? vrLeftX : leftCenterX) : (isVR? vrRightX : rightCenterX);
+      const baseY = 0;
+      mesh.position.set(baseX + anchorOff.dx + offX, baseY + anchorOff.dy + offY, 0.001);
+    }
+
+    /* ===== VR controllers/menu(간단 버전: 재생/이동/UI 토글) ===== */
+    const controller1 = renderer.xr.getController(0);
+    const controller2 = renderer.xr.getController(1);
+    scene.add(controller1, controller2);
+    const controllerModelFactory = new XRControllerModelFactory();
+    const grip1 = renderer.xr.getControllerGrip(0); grip1.add(controllerModelFactory.createControllerModel(grip1)); scene.add(grip1);
+    const grip2 = renderer.xr.getControllerGrip(1); grip2.add(controllerModelFactory.createControllerModel(grip2)); scene.add(grip2);
+
+    function buildRay(){
+      const geo = new THREE.BufferGeometry().setFromPoints([ new THREE.Vector3(0,0,0), new THREE.Vector3(0,0,-1) ]);
+      const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color:0x00ffff })); line.scale.z = 3.0; return line;
+    }
+    controller1.add(buildRay()); controller2.add(buildRay());
+
+    const vrMenu = new THREE.Group(); scene.add(vrMenu);
+    vrMenu.position.set(0,-0.9,-1.6);
+    const interactive = [];
+    function makeButton(label, w=0.28, h=0.1){
+      const c=document.createElement('canvas'); c.width=512; c.height=180;
+      const ctx=c.getContext('2d'); ctx.fillStyle='#2a2a2a'; ctx.fillRect(8,8,496,164);
+      ctx.fillStyle='#ddd'; ctx.font='bold 52px system-ui'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText(label, 256, 90);
+      const tex=new THREE.CanvasTexture(c); tex.colorSpace=THREE.SRGBColorSpace;
+      const m=new THREE.MeshBasicMaterial({map:tex, transparent:true});
+      const g=new THREE.PlaneGeometry(w,h);
+      const mesh=new THREE.Mesh(g,m); interactive.push(mesh); return mesh;
+    }
+    const btnPlay = makeButton('Play / Pause'); btnPlay.position.set(-0.45, 0, 0);
+    const btnBack = makeButton('⟵ 2s');        btnBack.position.set( 0.00, 0, 0);
+    const btnFwd  = makeButton('2s ⟶');        btnFwd .position.set( 0.45, 0, 0);
+    const btnUIT  = makeButton('UI 토글');      btnUIT .position.set( 0.00,-0.14,0);
+    vrMenu.add(btnPlay, btnBack, btnFwd, btnUIT);
+    function showVRMenu(v){ vrMenu.visible=v; }
+    showVRMenu(true);
+
+    const raycaster = new THREE.Raycaster(); const tempMat = new THREE.Matrix4();
+    function intersectController(controller){
+      tempMat.identity().extractRotation(controller.matrixWorld);
+      raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
+      raycaster.ray.direction.set(0,0,-1).applyMatrix4(tempMat);
+      return raycaster.intersectObjects(interactive, false);
+    }
+    function onSelect(controller){
+      const hits = intersectController(controller);
+      if(hits.length>0){
+        const obj = hits[0].object;
+        if(obj===btnPlay){ if(video.paused) tryPlay(); else video.pause(); }
+        else if(obj===btnBack){ video.currentTime = Math.max(0, Math.min(duration(), video.currentTime - 2)); }
+        else if(obj===btnFwd){  video.currentTime = Math.max(0, Math.min(duration(), video.currentTime + 2)); }
+        else if(obj===btnUIT){ toggleUI(); showVRMenu(false); }
+      }
+    }
+    controller1.addEventListener('selectstart', ()=>onSelect(controller1));
+    controller2.addEventListener('selectstart', ()=>onSelect(controller2));
+
+    // Gamepad: A=play/pause, B=menu toggle, stick X=scrub
+    let prevA=false, prevB=false;
+    function pollPad(dt){
+      [controller1, controller2].forEach(ctrl=>{
+        const gp = ctrl.gamepad; if(!gp) return;
+        const axX = gp.axes?.[2] ?? gp.axes?.[0] ?? 0;
+        if(Math.abs(axX)>0.25 && sourceTex===videoTex && !isNaN(video.currentTime)){
+          const speed = 1.5; video.currentTime = Math.max(0, Math.min(duration(), video.currentTime + axX*dt*speed));
+        }
+        let aPressed=false, bPressed=false;
+        gp.buttons?.forEach((bt,idx)=>{ if(bt.pressed){ if(idx===4||idx===0) aPressed=true; if(idx===5||idx===1) bPressed=true; }});
+        if(aPressed && !prevA){ if(video.paused) tryPlay(); else video.pause(); }
+        if(bPressed && !prevB){ showVRMenu(!vrMenu.visible); }
+        prevA=aPressed; prevB=bPressed;
+      });
+    }
+
+    /* ===== session & loop ===== */
+    renderer.xr.addEventListener('sessionstart', ()=>{ isInVR=true; updateVRQuads(); showVRMenu(true); });
+    renderer.xr.addEventListener('sessionend',   ()=>{ isInVR=false; });
+
+    function tickUI(){
+      const t=(sourceTex===videoTex)?video.currentTime:0;
+      $('ctime').textContent = `${t.toFixed(2)}s`;
+      if(document.activeElement!==$('scrub')){ $('scrub').value=t.toFixed(2); }
+      redrawTimelines();
+    }
+
+    renderer.setAnimationLoop(()=>{
+      const now=performance.now(); const dt=Math.min(0.05, (now-lastFrameTime)/1000); lastFrameTime=now;
+
+      const ready = (sourceTex===videoTex && video.readyState>=2);
+      // 프레임 준비 전에는 플레이스홀더 표시
+      if(ready){ videoTex.needsUpdate=true; }
+      (ready?(()=>{}) : (()=>{}))(); // no-op, 유지
+      const tex = ready? videoTex : placeholderTex;
+      if(matVideoLeft.map!==tex){ matVideoLeft.map=tex; matVideoLeft.needsUpdate=true; }
+      if(matVideoRight.map!==tex){ matVideoRight.map=tex; matVideoRight.needsUpdate=true; }
+      if(vrVideoMatL.map!==tex){ vrVideoMatL.map=tex; vrVideoMatL.needsUpdate=true; }
+      if(vrVideoMatR.map!==tex){ vrVideoMatR.map=tex; vrVideoMatR.needsUpdate=true; }
+
+      if(isInVR){
+        applyImage('left',  vrImgL, vrImgMatL, true);
+        applyImage('right', vrImgR, vrImgMatR, true);
+        pollPad(dt);
+        renderer.render(scene, orthoCam);
+      }else{
+        applyImage('left',  imgMeshLeft,  imgMatL, false);
+        applyImage('right', imgMeshRight, imgMatR, false);
+        renderer.render(scene, orthoCam);
+        tickUI();
+      }
+    });
+
+    addEventListener('resize', ()=>{ resizeRenderer(); rebuildPanels(); updateVRQuads(); redrawTimelines(); });
+  </script>
+</body>
+</html>
